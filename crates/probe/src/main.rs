@@ -12,7 +12,8 @@ use report::{Report, Sink};
 const USAGE: &str = "\
 soundlane-probe <command>
   list                              devices, sessions, persisted routes
-  route <exe> <device-substring>    route every process of <exe> to the device
+  route <exe> <device>              route every process of <exe> to the device
+                                    (<device>: name substring, any case, or exact device id)
   reset <exe>                       send <exe> back to the system default
   reset-all                         clear every per-app route on this PC
   selfcheck                         check the policy factory (used by CI)
@@ -27,11 +28,29 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let mut report = Report::create();
+    let mut report = Report::create(args.first().map_or("help", String::as_str));
+    // First thing, so a `watch` stopped with Ctrl+C still shows where its report is.
+    match &report.path {
+        Some(p) => report.line(&format!("report: {}", p.display())),
+        None => report.line("report: (could not create the report file)"),
+    }
     report.line(&format!(
         "soundlane-probe {} | {}",
         env!("CARGO_PKG_VERSION"),
         args.join(" ")
+    ));
+    report.line(&format!(
+        "windows build: {}",
+        soundlane_platform::sysinfo::windows_build()
+            .map_or_else(|| "unknown".to_string(), |b| b.to_string())
+    ));
+    report.line(&format!(
+        "probe elevated (administrator): {}",
+        match soundlane_platform::sysinfo::is_elevated() {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "unknown",
+        }
     ));
     let code = run(&args, &mut report);
     if let Some(p) = &report.path {
@@ -59,6 +78,13 @@ fn run(args: &[String], out: &mut Report) -> i32 {
         }
         fn persisted(&mut self, pid: u32) -> Result<Option<String>, soundlane_core::BackendError> {
             self.audio.persisted(pid)
+        }
+        fn persisted_raw(
+            &mut self,
+            pid: u32,
+            role: soundlane_platform::Role,
+        ) -> Result<Option<String>, soundlane_core::BackendError> {
+            self.audio.persisted_raw(pid, role)
         }
         fn set_app_device(
             &mut self,
