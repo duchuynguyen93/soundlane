@@ -1,0 +1,4 @@
+/target
+*.log
+soundlane-probe-*.txt
+.DS_Store

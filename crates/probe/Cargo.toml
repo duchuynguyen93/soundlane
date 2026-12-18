@@ -1,0 +1,17 @@
+[package]
+name = "soundlane-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "soundlane-probe"
+path = "src/main.rs"
+
+[dependencies]
+soundlane-core = { path = "../core" }
+soundlane-platform = { path = "../platform" }

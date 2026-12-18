@@ -1,0 +1,8 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "dùng parking_lot::Mutex (không poison)" },
+    { path = "std::sync::RwLock", reason = "dùng parking_lot::RwLock (không poison)" },
+    { path = "std::sync::Condvar", reason = "dùng parking_lot::Condvar" },
+]

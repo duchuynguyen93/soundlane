@@ -1,0 +1,168 @@
+//! Data model (plan section 3).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+/// Lower-case exe file name, e.g. `genshinimpact.exe`. Always normalised, so it can be compared
+/// and used as a map key directly.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub struct AppKey(String);
+
+impl AppKey {
+    pub fn new(exe: &str) -> Self {
+        Self(exe.trim().to_lowercase())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for AppKey {
+    fn from(s: String) -> Self {
+        Self::new(&s)
+    }
+}
+
+impl From<AppKey> for String {
+    fn from(k: AppKey) -> Self {
+        k.0
+    }
+}
+
+impl std::fmt::Display for AppKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// MMDevice id + the name at the time it was saved (Bluetooth re-pairing changes ids).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceRef {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub nickname: Option<String>,
+    pub present: bool,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub app: AppKey,
+    pub label: String,
+    /// Priority order: first one that resolves wins.
+    pub devices: Vec<DeviceRef>,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    pub id: String,
+    pub name: String,
+    pub hotkey: Option<String>,
+    /// Replace the base rule of the same app (an override with `enabled == false` removes it).
+    pub overrides: Vec<Rule>,
+    pub system_default: Option<DeviceRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub language: String,
+    pub theme: String,
+    pub autostart: bool,
+    pub flyout_hotkey: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: "auto".into(),
+            theme: "system".into(),
+            autostart: false,
+            flyout_hotkey: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub rules: Vec<Rule>,
+    pub scenes: Vec<Scene>,
+    pub active_scene: Option<String>,
+    pub volumes: BTreeMap<AppKey, f32>,
+    pub remember_volume: bool,
+    /// Apps Soundlane has set a route for: it is responsible for undoing them.
+    pub owned: BTreeSet<AppKey>,
+    /// Device id -> user nickname.
+    pub nicknames: BTreeMap<String, String>,
+    pub settings: Settings,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            rules: Vec::new(),
+            scenes: Vec::new(),
+            active_scene: None,
+            volumes: BTreeMap::new(),
+            remember_volume: true,
+            owned: BTreeSet::new(),
+            nicknames: BTreeMap::new(),
+            settings: Settings::default(),
+        }
+    }
+}
+
+/// State that is never written to disk.
+#[derive(Clone, Debug, Default)]
+pub struct Runtime {
+    /// "Only this time" routes, by pid.
+    pub temporary: BTreeMap<u32, DeviceRef>,
+    /// (pid, device id) sessions already seen.
+    pub seen_sessions: HashSet<(u32, String)>,
+    pub last_volume: HashMap<(u32, String), f32>,
+    /// Scene whose `system_default` has been applied already (so it is applied once per activation).
+    pub scene_default_applied: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub pid: u32,
+    pub app: AppKey,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionInfo {
+    pub pid: u32,
+    pub app: AppKey,
+    pub label: String,
+    pub device_id: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// `None` = back to the system default device.
+    SetAppDevice {
+        pid: u32,
+        device_id: Option<String>,
+    },
+    SetVolume {
+        pid: u32,
+        volume: f32,
+    },
+    SetSystemDefault {
+        device_id: String,
+    },
+}

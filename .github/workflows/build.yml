@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build -p soundlane-app
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build -p soundlane-app -p soundlane-probe --release
+      - run: cargo build -p soundlane-app --example flyout_spike --release
+      # The runner has no sound card: "no audio device" is accepted by selfcheck, a missing
+      # interface or a crash fails the step.
+      - run: cargo run -p soundlane-probe --release -- selfcheck
+      - name: Collect artifact files
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/soundlane.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/soundlane-probe.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/examples/flyout_spike.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/soundlane-probe-*.txt dist/ -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soundlane-windows
+          path: dist/*
+          retention-days: 7
