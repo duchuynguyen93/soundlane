@@ -1,6 +1,7 @@
 // Vtable layout from ppolkadot/glass-mixer @045a590 (MIT) `src/audio/app_routing.rs`, which in
 // turn follows EarTrumpet's `IAudioPolicyConfigFactoryVariantFor21H2`. Rewritten for render-only,
 // Windows 11 only (no downlevel IID), with `Unsupported`-aware errors.
+// Copyright and license text of glass-mixer: see THIRD-PARTY-NOTICES.md at the repo root.
 //! Per-app output device through the hidden WinRT factory `Windows.Media.Internal.AudioPolicyConfig`.
 //!
 //! Windows stores the choice per app (exe), so it also applies to the app's later launches. A
@@ -69,6 +70,17 @@ fn failed(what: &str, hr: HRESULT) -> BackendError {
     BackendError::failed(what, Some(hr.0))
 }
 
+/// Name of a role in error messages.
+fn role_name(role: ERole) -> &'static str {
+    if role == eMultimedia {
+        "eMultimedia"
+    } else if role == eConsole {
+        "eConsole"
+    } else {
+        "role?"
+    }
+}
+
 /// A live factory. Lives and dies inside one audio call on one thread (COM must be initialised).
 pub struct AppPolicy(IAudioPolicyConfigFactory);
 
@@ -97,7 +109,10 @@ impl AppPolicy {
                     .SetPersistedDefaultAudioEndpoint(pid, eRender, role, raw)
             };
             if hr.is_err() {
-                return Err(failed("SetPersistedDefaultAudioEndpoint", hr));
+                return Err(failed(
+                    &format!("SetPersistedDefaultAudioEndpoint({})", role_name(role)),
+                    hr,
+                ));
             }
         }
         Ok(())
@@ -120,6 +135,29 @@ impl AppPolicy {
         // SAFETY: the factory returned an owned HSTRING handle; taking it over releases it on drop.
         let value = unsafe { std::mem::transmute::<*mut c_void, HSTRING>(raw) };
         Ok(unpack(&value.to_string_lossy()))
+    }
+
+    /// What `get` reads for one role, as Windows returned it: no unpacking, no normalising.
+    /// `None` = null/empty handle (system default). For diagnostics (the probe).
+    pub fn get_raw(&self, pid: u32, role: ERole) -> Result<Option<String>, BackendError> {
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `raw` is a valid out pointer.
+        let hr = unsafe {
+            self.0
+                .GetPersistedDefaultAudioEndpoint(pid, eRender, role, &mut raw)
+        };
+        if hr.is_err() {
+            return Err(failed(
+                &format!("GetPersistedDefaultAudioEndpoint({})", role_name(role)),
+                hr,
+            ));
+        }
+        if raw.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: the factory returned an owned HSTRING handle; taking it over releases it on drop.
+        let value = unsafe { std::mem::transmute::<*mut c_void, HSTRING>(raw) };
+        Ok(Some(value.to_string_lossy()))
     }
 
     pub fn clear_all(&self) -> Result<(), BackendError> {

@@ -6,7 +6,8 @@
 //! Interface layout (GUIDs and method order) taken from `com-policy-config` 0.6.0,
 //! https://crates.io/crates/com-policy-config, MIT License, Copyright (c) 2020 sidit77.
 //! Only the vtable shape is reused; parameter types that this crate never calls are
-//! declared as raw pointers.
+//! declared as raw pointers. Copyright and license text of com-policy-config: see
+//! THIRD-PARTY-NOTICES.md at the repo root.
 
 #![allow(
     non_snake_case,

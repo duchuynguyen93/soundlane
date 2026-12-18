@@ -8,12 +8,12 @@
 
 use std::collections::HashMap;
 
-use soundlane_core::{AppKey, BackendError, Device, SessionInfo};
+use soundlane_core::{AppKey, BackendError, Device, SessionInfo, same_device_id};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATEMASK_ALL, IAudioSessionControl2,
-    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
-    eConsole, eMultimedia, eRender,
+    AudioSessionStateExpired, DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATEMASK_ALL,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+    ISimpleAudioVolume, MMDeviceEnumerator, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
 use windows::core::{HSTRING, Interface, PCWSTR};
@@ -21,7 +21,7 @@ use windows::core::{HSTRING, Interface, PCWSTR};
 use super::app_policy::AppPolicy;
 use super::com::{Apartment, ComGuard};
 use super::policy_config::PolicyConfig;
-use super::{AudioSystem, PolicyProbe};
+use super::{AudioSystem, PolicyProbe, Role};
 use crate::procs::native::name_map;
 
 /// `AUDCLNT_S_NO_SINGLE_PROCESS`: the session mixes several processes, so it has no pid.
@@ -109,7 +109,7 @@ fn endpoints(en: &IMMDeviceEnumerator) -> Result<Vec<Endpoint>, BackendError> {
         let name = friendly_name(&raw).unwrap_or_else(|| id.clone());
         out.push(Endpoint {
             info: Device {
-                is_default: default.as_deref() == Some(id.as_str()),
+                is_default: default.as_deref().is_some_and(|d| same_device_id(d, &id)),
                 id,
                 name,
                 nickname: None,
@@ -168,7 +168,18 @@ fn open_session(
         if hr.is_err() || hr.0 == NO_SINGLE_PROCESS || pid == 0 {
             return None;
         }
+        // A closed session lingers until Windows reaps it; it is no longer a live stream.
+        if ctl2
+            .GetState()
+            .is_ok_and(|st| st == AudioSessionStateExpired)
+        {
+            return None;
+        }
         let volume: ISimpleAudioVolume = ctl2.cast().ok()?;
+        // A session whose volume or mute cannot be read is skipped entirely: a made-up 1.0 would
+        // look like a real volume change and be written into the remembered volumes.
+        let master = volume.GetMasterVolume().ok()?;
+        let muted = volume.GetMute().ok()?.as_bool();
         let app = names
             .get(&pid)
             .cloned()
@@ -178,8 +189,8 @@ fn open_session(
             label: display_name_of(ctl2, &app),
             app,
             device_id: device_id.to_string(),
-            volume: volume.GetMasterVolume().unwrap_or(1.0),
-            muted: volume.GetMute().map(|b| b.as_bool()).unwrap_or(false),
+            volume: master,
+            muted,
         };
         Some(SessionHandle { info, volume })
     }
@@ -242,6 +253,15 @@ impl AudioSystem for WinAudio {
         AppPolicy::create()?.get(pid)
     }
 
+    fn persisted_raw(&mut self, pid: u32, role: Role) -> Result<Option<String>, BackendError> {
+        let _com = ComGuard::init(Apartment::Multi);
+        let role = match role {
+            Role::Multimedia => eMultimedia,
+            Role::Console => eConsole,
+        };
+        AppPolicy::create()?.get_raw(pid, role)
+    }
+
     fn set_app_device(&mut self, pid: u32, device_id: Option<&str>) -> Result<(), BackendError> {
         let _com = ComGuard::init(Apartment::Multi);
         AppPolicy::create()?.set(pid, device_id)
@@ -269,7 +289,7 @@ impl AudioSystem for WinAudio {
         let en = enumerator()?;
         if !endpoints(&en)?
             .iter()
-            .any(|e| e.info.present && e.info.id == device_id)
+            .any(|e| e.info.present && same_device_id(&e.info.id, device_id))
         {
             return Err(BackendError::NotFound(device_id.to_string()));
         }

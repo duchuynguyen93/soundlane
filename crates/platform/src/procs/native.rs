@@ -57,7 +57,9 @@ pub fn snapshot() -> Result<Vec<ProcInfo>, BackendError> {
         ..Default::default()
     };
     // SAFETY: `entry.dwSize` is set and `snap.0` is a live snapshot handle.
-    let mut ok = unsafe { Process32FirstW(snap.0, &mut entry) }.is_ok();
+    unsafe { Process32FirstW(snap.0, &mut entry) }
+        .map_err(|e| BackendError::failed("Process32FirstW", Some(e.code().0)))?;
+    let mut ok = true;
     while ok {
         if entry.th32ProcessID != 0 {
             out.push(ProcInfo {

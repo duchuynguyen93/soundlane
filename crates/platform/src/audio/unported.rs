@@ -2,7 +2,7 @@
 
 use soundlane_core::{BackendError, Device, SessionInfo};
 
-use super::{AudioSystem, PolicyProbe};
+use super::{AudioSystem, PolicyProbe, Role};
 
 #[derive(Debug, Default)]
 pub struct WinAudio;
@@ -28,6 +28,9 @@ impl AudioSystem for WinAudio {
         Err(BackendError::Unsupported)
     }
     fn persisted(&mut self, _pid: u32) -> Result<Option<String>, BackendError> {
+        Err(BackendError::Unsupported)
+    }
+    fn persisted_raw(&mut self, _pid: u32, _role: Role) -> Result<Option<String>, BackendError> {
         Err(BackendError::Unsupported)
     }
     fn set_app_device(&mut self, _pid: u32, _device_id: Option<&str>) -> Result<(), BackendError> {

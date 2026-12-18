@@ -12,7 +12,8 @@ pub mod instance;
 pub mod main_window;
 pub mod paths;
 pub mod procs;
+pub mod sysinfo;
 pub mod tray;
 
-pub use audio::{AudioSystem, PolicyProbe, WinAudio};
+pub use audio::{AudioSystem, PolicyProbe, Role, WinAudio};
 pub use procs::{Processes, WinProcesses};

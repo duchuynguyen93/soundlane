@@ -9,6 +9,24 @@ use soundlane_core::{BackendError, Device, SessionInfo};
 
 pub mod device_path;
 
+/// The two roles Soundlane sets (never `eCommunications`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Multimedia,
+    Console,
+}
+
+impl Role {
+    pub const ALL: [Self; 2] = [Self::Multimedia, Self::Console];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Multimedia => "eMultimedia",
+            Self::Console => "eConsole",
+        }
+    }
+}
+
 #[cfg(windows)]
 mod app_policy;
 #[cfg(windows)]
@@ -33,6 +51,9 @@ pub trait AudioSystem {
     fn sessions(&mut self) -> Result<Vec<SessionInfo>, BackendError>;
     /// Device id the process is persistently routed to; `None` = system default.
     fn persisted(&mut self, pid: u32) -> Result<Option<String>, BackendError>;
+    /// Diagnostics: what Get returns for one role, **raw** (the device-interface path exactly as
+    /// Windows spelled it); `None` = null/empty = system default.
+    fn persisted_raw(&mut self, pid: u32, role: Role) -> Result<Option<String>, BackendError>;
     /// Route a process to a device (`None` = back to the system default).
     fn set_app_device(&mut self, pid: u32, device_id: Option<&str>) -> Result<(), BackendError>;
     /// Set the volume (0..=1) of every session of the pid.
@@ -61,6 +82,9 @@ impl AudioSystem for MockSystem {
     }
     fn persisted(&mut self, pid: u32) -> Result<Option<String>, BackendError> {
         Self::persisted(self, pid)
+    }
+    fn persisted_raw(&mut self, pid: u32, _role: Role) -> Result<Option<String>, BackendError> {
+        Ok(Self::persisted(self, pid)?.map(|id| device_path::pack_render(&id)))
     }
     fn set_app_device(&mut self, pid: u32, device_id: Option<&str>) -> Result<(), BackendError> {
         Self::set_app_device(self, pid, device_id)
