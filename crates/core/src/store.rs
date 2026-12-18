@@ -13,11 +13,19 @@ pub enum StoreError {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("config file {path} is not valid: {source}")]
+    #[error("config file {path} is not valid: {source}{}", backup_note(backup))]
     Corrupt {
         path: PathBuf,
         source: serde_json::Error,
+        /// Where the bad file was moved to by [`Store::load_or_default`].
+        backup: Option<PathBuf>,
     },
+}
+
+fn backup_note(backup: &Option<PathBuf>) -> String {
+    backup.as_ref().map_or_else(String::new, |b| {
+        format!(" (the file was kept as {}; no rule was lost)", b.display())
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -49,21 +57,35 @@ impl Store {
         serde_json::from_slice(&bytes).map_err(|source| StoreError::Corrupt {
             path: self.path.clone(),
             source,
+            backup: None,
         })
     }
 
-    /// Like [`Store::load`], but an invalid file is moved to `<name>.bad` and the default config
-    /// is returned, so the app always starts.
-    pub fn load_or_default(&self) -> Config {
+    /// Like [`Store::load`], plus: an invalid file is moved to `<name>.bad-<millis>` first, so
+    /// the next save cannot overwrite it. Every error is returned, **never** a default config:
+    /// the caller would save that default over the user's rules and `owned`. A missing file is
+    /// not an error (first run) and gives the default.
+    pub fn load_or_default(&self) -> Result<Config, StoreError> {
         match self.load() {
-            Ok(c) => c,
-            Err(StoreError::Corrupt { .. }) => {
+            Err(StoreError::Corrupt {
+                path,
+                source,
+                backup: _,
+            }) => {
+                let millis = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis());
                 let mut bad = self.path.as_os_str().to_owned();
-                bad.push(".bad");
-                let _ = std::fs::rename(&self.path, PathBuf::from(bad));
-                Config::default()
+                bad.push(format!(".bad-{millis}"));
+                let bad = PathBuf::from(bad);
+                let backup = std::fs::rename(&self.path, &bad).ok().map(|()| bad);
+                Err(StoreError::Corrupt {
+                    path,
+                    source,
+                    backup,
+                })
             }
-            Err(_) => Config::default(),
+            other => other,
         }
     }
 
@@ -124,15 +146,51 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_is_reported_and_backed_up() {
+    fn corrupt_file_is_reported_and_kept_as_a_backup() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(&path, b"{ not json").unwrap();
         let store = Store::new(&path);
         assert!(matches!(store.load(), Err(StoreError::Corrupt { .. })));
-        assert_eq!(store.load_or_default(), Config::default());
-        assert!(dir.path().join("config.json.bad").exists());
+        let err = store.load_or_default().unwrap_err();
+        let StoreError::Corrupt { backup, .. } = &err else {
+            panic!("{err:?}");
+        };
+        let backup = backup.clone().expect("renamed");
+        assert!(
+            backup
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("config.json.bad-")
+        );
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{ not json");
         assert!(!path.exists());
+        assert!(err.to_string().contains("config.json.bad-"), "{err}");
+        // The next start sees no file: first-run default, and the backup stays.
+        assert_eq!(store.load_or_default().unwrap(), Config::default());
+        assert!(backup.exists());
+    }
+
+    #[test]
+    fn io_error_other_than_not_found_is_an_error_not_a_default() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the file should be: reading it fails, and it is not "not found".
+        let path = dir.path().join("config.json");
+        std::fs::create_dir(&path).unwrap();
+        let store = Store::new(&path);
+        assert!(matches!(
+            store.load_or_default(),
+            Err(StoreError::Io { .. })
+        ));
+        assert!(path.is_dir(), "left alone");
+    }
+
+    #[test]
+    fn missing_file_loads_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("config.json"));
+        assert_eq!(store.load_or_default().unwrap(), Config::default());
     }
 
     #[test]

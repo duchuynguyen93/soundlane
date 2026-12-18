@@ -1,6 +1,6 @@
 //! Device matching: id first, then name, in priority order.
 
-use crate::model::{Device, DeviceRef};
+use crate::model::{Device, DeviceRef, same_device_id};
 
 fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
@@ -13,7 +13,7 @@ pub fn resolve<'a>(refs: &[DeviceRef], devices: &'a [Device]) -> Option<&'a Devi
     refs.iter().find_map(|r| {
         devices
             .iter()
-            .find(|d| d.present && d.id == r.id)
+            .find(|d| d.present && same_device_id(&d.id, &r.id))
             .or_else(|| {
                 devices
                     .iter()
@@ -60,6 +60,12 @@ mod tests {
         let devices = [dev("a", "Alpha", false)];
         assert!(resolve(&[r("a", "Alpha")], &devices).is_none());
         assert!(resolve(&[], &devices).is_none());
+    }
+
+    #[test]
+    fn id_match_ignores_case() {
+        let devices = [dev("{0.0.0.00000000}.{abc}", "Alpha", true)];
+        assert!(resolve(&[r("{0.0.0.00000000}.{ABC}", "Other")], &devices).is_some());
     }
 
     #[test]

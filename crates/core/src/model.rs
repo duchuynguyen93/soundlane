@@ -123,11 +123,32 @@ impl Default for Config {
     }
 }
 
+/// "Only this time" route of one app. Windows stores routes per exe, so the route belongs to the
+/// app; `pids` are the processes it was made for and only decide when it expires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemporaryRoute {
+    pub device: DeviceRef,
+    /// While any of these pids is alive (as a process of the same app) every live pid of the app
+    /// targets `device`; when none is left the route expires.
+    pub pids: BTreeSet<u32>,
+}
+
+/// What `GetPersistedDefaultAudioEndpoint` said about a pid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Persisted {
+    /// The query failed or was not made: nothing is known, so nothing is done for this pid.
+    Unknown,
+    /// Routed to the system default.
+    Default,
+    /// Routed to this device (id as returned by Windows).
+    Device(String),
+}
+
 /// State that is never written to disk.
 #[derive(Clone, Debug, Default)]
 pub struct Runtime {
-    /// "Only this time" routes, by pid.
-    pub temporary: BTreeMap<u32, DeviceRef>,
+    /// "Only this time" routes, by app.
+    pub temporary: BTreeMap<AppKey, TemporaryRoute>,
     /// (pid, device id) sessions already seen.
     pub seen_sessions: HashSet<(u32, String)>,
     pub last_volume: HashMap<(u32, String), f32>,
@@ -139,6 +160,16 @@ pub struct Runtime {
 pub struct ProcInfo {
     pub pid: u32,
     pub app: AppKey,
+}
+
+/// Device ids are compared case-insensitively: Windows hands the same endpoint back in different
+/// spellings (the device-interface path is upper case, the enumerator is not).
+pub fn normalize_device_id(id: &str) -> String {
+    id.trim().to_lowercase()
+}
+
+pub fn same_device_id(a: &str, b: &str) -> bool {
+    normalize_device_id(a) == normalize_device_id(b)
 }
 
 #[derive(Clone, Debug, PartialEq)]

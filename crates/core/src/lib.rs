@@ -11,9 +11,9 @@ pub mod store;
 
 pub use error::BackendError;
 pub use model::{
-    Action, AppKey, Config, Device, DeviceRef, ProcInfo, Rule, Runtime, Scene, SessionInfo,
-    Settings,
+    Action, AppKey, Config, Device, DeviceRef, Persisted, ProcInfo, Rule, Runtime, Scene,
+    SessionInfo, Settings, TemporaryRoute, normalize_device_id, same_device_id,
 };
-pub use plan::{Plan, plan};
+pub use plan::{Plan, merge_sessions, plan};
 pub use resolve::resolve;
 pub use store::{Store, StoreError};
