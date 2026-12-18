@@ -21,14 +21,14 @@ Windows "Volume mixer" and EarTrumpet). No DLL injection, no process memory acce
 
 ```
 soundlane-probe list
-soundlane-probe route <exe> <device-name-substring>
+soundlane-probe route <exe> <device-name-substring-or-exact-id>
 soundlane-probe reset <exe>
 soundlane-probe reset-all
 soundlane-probe selfcheck
 soundlane-probe watch
 ```
 
-Every command also writes `soundlane-probe-<timestamp>.txt` next to the exe.
+Every command also writes `soundlane-probe-<date>-<time>-<ms>-<command>.txt` next to the exe (its path is the first line printed).
 
 ## Build
 
@@ -37,3 +37,5 @@ Rust 1.99.1 (see `rust-toolchain.toml`). `cargo test --workspace`.
 ## License
 
 MIT. Parts are copied from the author's other MIT projects (Timbre, Respawn); each file says where from.
+Third-party licenses (glass-mixer, com-policy-config, Inter, Lucide) are reproduced in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
