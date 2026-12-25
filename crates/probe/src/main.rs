@@ -4,6 +4,7 @@
 mod commands;
 mod report;
 
+use std::io::{BufRead as _, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -15,9 +16,22 @@ soundlane-probe <command>
   route <exe> <device>              route every process of <exe> to the device
                                     (<device>: name substring, any case, or exact device id)
   reset <exe>                       send <exe> back to the system default
-  reset-all                         clear every per-app route on this PC
+  reset-all [--yes]                 clear every per-app route on this PC
+                                    (asks first; --yes skips the question)
   selfcheck                         check the policy factory (used by CI)
   watch                             print process/session changes every second (Ctrl+C stops)";
+
+// Copied from duchuynguyen93/luma @a90b653 (MIT) `crates/probe/src/main.rs`.
+fn confirm(question: &str) -> bool {
+    #[allow(clippy::print_stdout, reason = "a CLI asks its question")]
+    {
+        print!("{question} [y/N] ");
+    }
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    // End of input or an error counts as "no".
+    std::io::stdin().lock().read_line(&mut line).is_ok() && matches!(line.trim(), "y" | "Y" | "yes")
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -127,7 +141,8 @@ fn run(args: &[String], out: &mut Report) -> i32 {
         ["list"] => commands::list(&mut sys, out),
         ["route", exe, device] => commands::route(&mut sys, exe, device, out),
         ["reset", exe] => commands::reset(&mut sys, exe, out),
-        ["reset-all"] => commands::reset_all(&mut sys, out),
+        ["reset-all"] => commands::reset_all(&mut sys, false, &mut confirm, out),
+        ["reset-all", "--yes"] => commands::reset_all(&mut sys, true, &mut confirm, out),
         ["selfcheck"] => {
             let probe = sys.audio.policy_probe(std::process::id());
             commands::selfcheck(&mut sys, &probe, out)

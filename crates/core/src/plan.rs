@@ -30,6 +30,70 @@ pub struct Plan {
     pub released: Vec<AppKey>,
     /// Apps in `Runtime::temporary` whose pids have all exited: remove them.
     pub expired_temporary: Vec<AppKey>,
+    /// The system default a scene is about to replace: [`Config::pre_apply`] stores it in
+    /// `Config::default_before_scene` before the actions run.
+    pub save_default: Option<DeviceRef>,
+    /// The `SetSystemDefault` in `actions` gives back `Config::default_before_scene`.
+    pub restore_default: bool,
+    /// Nothing is left to give back (already the default, or the device is gone): drop
+    /// `Config::default_before_scene`.
+    pub forget_default: bool,
+}
+
+/// What one tick does about the system default device.
+#[derive(Debug, PartialEq)]
+enum DefaultStep<'a> {
+    Nothing,
+    /// A scene activation: switch to its device, remembering `save` first.
+    Apply {
+        device: &'a Device,
+        save: Option<DeviceRef>,
+    },
+    /// No scene wants a default any more: switch back.
+    Restore(&'a Device),
+    /// Drop the remembered device without switching.
+    Forget,
+}
+
+/// `applied` is [`Runtime::scene_default_applied`]. An empty `devices` list says nothing about
+/// whether the remembered device still exists, so it is kept.
+fn default_step<'a>(
+    config: &Config,
+    applied: Option<&str>,
+    devices: &'a [Device],
+) -> DefaultStep<'a> {
+    let wanted = config
+        .active_scene
+        .as_deref()
+        .and_then(|id| config.scenes.iter().find(|s| s.id == id))
+        .and_then(|s| s.system_default.as_ref().map(|want| (s, want)));
+    if let Some((scene, want)) = wanted {
+        if applied == Some(scene.id.as_str()) {
+            return DefaultStep::Nothing;
+        }
+        let Some(device) = resolve(std::slice::from_ref(want), devices) else {
+            return DefaultStep::Nothing;
+        };
+        // Only the first scene records: a -> b keeps the device from before a.
+        let save = devices
+            .iter()
+            .find(|d| d.is_default)
+            .filter(|current| {
+                config.default_before_scene.is_none() && !same_device_id(&current.id, &device.id)
+            })
+            .map(device_ref);
+        return DefaultStep::Apply { device, save };
+    }
+    let Some(saved) = &config.default_before_scene else {
+        return DefaultStep::Nothing;
+    };
+    if devices.is_empty() {
+        return DefaultStep::Nothing;
+    }
+    match resolve(std::slice::from_ref(saved), devices) {
+        Some(device) if !device.is_default => DefaultStep::Restore(device),
+        _ => DefaultStep::Forget,
+    }
 }
 
 /// Rules in force: base rules overridden by the active scene, disabled ones dropped. An
@@ -138,18 +202,22 @@ pub fn plan(
         }
     }
 
-    // Scene change of the system default device: once per activation.
-    if let Some(scene) = config
-        .active_scene
-        .as_deref()
-        .and_then(|id| config.scenes.iter().find(|s| s.id == id))
-        && let Some(want) = &scene.system_default
-        && runtime.scene_default_applied.as_deref() != Some(scene.id.as_str())
-        && let Some(d) = resolve(std::slice::from_ref(want), devices)
-    {
-        out.actions.push(Action::SetSystemDefault {
-            device_id: d.id.clone(),
-        });
+    // System default device: a scene sets it once per activation; it is given back afterwards.
+    match default_step(config, runtime.scene_default_applied.as_deref(), devices) {
+        DefaultStep::Nothing => {}
+        DefaultStep::Apply { device, save } => {
+            out.save_default = save;
+            out.actions.push(Action::SetSystemDefault {
+                device_id: device.id.clone(),
+            });
+        }
+        DefaultStep::Restore(device) => {
+            out.restore_default = true;
+            out.actions.push(Action::SetSystemDefault {
+                device_id: device.id.clone(),
+            });
+        }
+        DefaultStep::Forget => out.forget_default = true,
     }
 
     let rules = effective_rules(config);
@@ -247,11 +315,16 @@ impl Config {
     /// Step 1 of folding a plan, **before** the actions run: mark the apps the plan is about to
     /// route as owned. The caller saves the config to disk right after this and only then runs the
     /// Sets, so a crash between a Set and the save can never leave a route Soundlane does not
-    /// know it owns. Returns whether anything changed (=> save).
+    /// know it owns. The same goes for the system default a scene is about to replace.
+    /// Returns whether anything changed (=> save).
     pub fn pre_apply(&mut self, plan: &Plan) -> bool {
         let mut changed = false;
         for app in &plan.newly_owned {
             changed |= self.owned.insert(app.clone());
+        }
+        if self.default_before_scene.is_none() && plan.save_default.is_some() {
+            self.default_before_scene.clone_from(&plan.save_default);
+            changed = true;
         }
         changed
     }
@@ -262,6 +335,10 @@ impl Config {
         let mut changed = false;
         for app in &plan.released {
             changed |= self.owned.remove(app);
+        }
+        // A failed restore keeps the record and is retried next tick.
+        if plan.forget_default || (plan.restore_default && default_succeeded(plan, succeeded)) {
+            changed |= self.default_before_scene.take().is_some();
         }
         // A failed SetVolume leaves its session unseen (retried next tick); volume changes seen
         // in the same tick wait with it, see `Runtime::apply_plan`.
@@ -278,6 +355,13 @@ impl Config {
 
 fn did_succeed(succeeded: &[bool], i: usize) -> bool {
     succeeded.get(i).copied().unwrap_or(false)
+}
+
+fn default_succeeded(plan: &Plan, succeeded: &[bool]) -> bool {
+    plan.actions
+        .iter()
+        .enumerate()
+        .any(|(i, a)| matches!(a, Action::SetSystemDefault { .. }) && did_succeed(succeeded, i))
 }
 
 fn volume_failed(plan: &Plan, succeeded: &[bool]) -> bool {
@@ -305,10 +389,10 @@ impl Runtime {
         if self.scene_default_applied != config.active_scene {
             self.scene_default_applied = None;
         }
-        let default_ok = plan.actions.iter().enumerate().any(|(i, a)| {
-            matches!(a, Action::SetSystemDefault { .. }) && did_succeed(succeeded, i)
-        });
-        if default_ok {
+        if plan.restore_default {
+            // Given back: the next scene that wants a default applies it again.
+            self.scene_default_applied = None;
+        } else if default_succeeded(plan, succeeded) {
             self.scene_default_applied.clone_from(&config.active_scene);
         }
 
@@ -816,6 +900,112 @@ mod tests {
         s.tick();
         s.cfg.active_scene = Some("movie".into());
         assert_eq!(s.tick().actions.len(), 1);
+    }
+
+    fn default_id(s: &Sim) -> Option<String> {
+        s.sys
+            .devices
+            .iter()
+            .find(|d| d.is_default)
+            .map(|d| d.id.clone())
+    }
+
+    /// A sim with the given scenes, each setting one system default. The mock starts on `spk`.
+    fn with_default_scenes(scenes: &[(&str, &str)]) -> Sim {
+        let mut s = Sim::new();
+        for (id, device) in scenes {
+            let mut sc = scene(id, vec![]);
+            sc.system_default = Some(dref(device, device));
+            s.cfg.scenes.push(sc);
+        }
+        s
+    }
+
+    fn activate(s: &mut Sim, id: Option<&str>) {
+        s.cfg.active_scene = id.map(str::to_string);
+        s.settle();
+    }
+
+    #[test]
+    fn turning_a_scene_off_gives_the_old_default_back() {
+        let mut s = with_default_scenes(&[("game", "bt")]);
+        s.cfg.active_scene = Some("game".into());
+        let p = s.tick();
+        assert_eq!(p.save_default.map(|d| d.id), Some("spk".into()));
+        s.settle();
+        assert_eq!(default_id(&s).as_deref(), Some("bt"));
+        s.cfg.active_scene = None;
+        let p = s.tick();
+        assert!(p.restore_default);
+        assert_eq!(
+            p.actions,
+            vec![Action::SetSystemDefault {
+                device_id: "spk".into()
+            }]
+        );
+        s.settle();
+        assert_eq!(default_id(&s).as_deref(), Some("spk"));
+        assert_eq!(s.cfg.default_before_scene, None);
+    }
+
+    #[test]
+    fn switching_scenes_and_restarting_keep_the_original_default() {
+        let mut s = with_default_scenes(&[("a", "bt"), ("b", "hs80")]);
+        activate(&mut s, Some("a"));
+        activate(&mut s, Some("b"));
+        // Restart: the runtime is gone, the config is not.
+        s.rt = Runtime::default();
+        s.settle();
+        assert_eq!(
+            s.cfg.default_before_scene.as_ref().map(|d| d.id.as_str()),
+            Some("spk")
+        );
+        // A scene without a system default also gives it back.
+        s.cfg.scenes.push(scene("plain", vec![]));
+        activate(&mut s, Some("plain"));
+        assert_eq!(default_id(&s).as_deref(), Some("spk"));
+        // And the next activation applies again.
+        activate(&mut s, Some("a"));
+        assert_eq!(default_id(&s).as_deref(), Some("bt"));
+    }
+
+    #[test]
+    fn a_vanished_old_default_is_forgotten() {
+        let mut s = with_default_scenes(&[("game", "bt")]);
+        activate(&mut s, Some("game"));
+        s.set_present("spk", false);
+        s.cfg.active_scene = None;
+        let p = s.tick();
+        assert!(p.forget_default && p.actions.is_empty(), "{p:?}");
+        assert_eq!(s.cfg.default_before_scene, None);
+        s.set_present("spk", true);
+        s.settle();
+        assert_eq!(default_id(&s).as_deref(), Some("bt"), "not switched later");
+    }
+
+    #[test]
+    fn a_failed_restore_is_retried() {
+        let mut s = with_default_scenes(&[("game", "bt")]);
+        activate(&mut s, Some("game"));
+        s.sys.fail_system_default = true;
+        s.cfg.active_scene = None;
+        for _ in 0..3 {
+            assert!(s.tick().restore_default);
+            assert!(s.cfg.default_before_scene.is_some());
+        }
+        s.sys.fail_system_default = false;
+        s.settle();
+        assert_eq!(default_id(&s).as_deref(), Some("spk"));
+        assert_eq!(s.cfg.default_before_scene, None);
+    }
+
+    #[test]
+    fn the_remembered_default_is_kept_when_no_device_is_listed() {
+        let cfg = Config {
+            default_before_scene: Some(dref("spk", "Speakers")),
+            ..Config::default()
+        };
+        assert_eq!(default_step(&cfg, None, &[]), DefaultStep::Nothing);
     }
 
     #[test]

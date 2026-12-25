@@ -485,10 +485,20 @@ fn print_session_routes<S: AudioSystem>(sys: &mut S, out: &mut dyn Sink) {
     print_get_summary(&states, out);
 }
 
-pub fn reset_all<S: AudioSystem>(sys: &mut S, out: &mut dyn Sink) -> i32 {
+/// `yes` skips the question; `confirm` answers `false` unless the user says yes.
+pub fn reset_all<S: AudioSystem>(
+    sys: &mut S,
+    yes: bool,
+    confirm: &mut dyn FnMut(&str) -> bool,
+    out: &mut dyn Sink,
+) -> i32 {
     out.line("WARNING: reset-all clears EVERY per-app route on this PC, including the ones you set yourself in Windows Settings > Volume mixer, not only Soundlane's.");
     out.line("Routes before:");
     print_session_routes(sys, out);
+    if !yes && !confirm("Clear every per-app route on this PC? This cannot be undone.") {
+        out.line("not cleared");
+        return EXIT_OK;
+    }
     let r = sys.clear_all_app_devices();
     out.line(&format!("clear all per-app routes: {}", hresult_text(&r)));
     out.line("Routes after:");
@@ -797,8 +807,36 @@ mod tests {
         assert_eq!(reset(&mut sys, "VLC.exe", &mut out), EXIT_OK);
         assert!(!sys.persisted.contains_key(&200));
         assert!(sys.persisted.contains_key(&300));
-        assert_eq!(reset_all(&mut sys, &mut out), EXIT_OK);
+        assert_eq!(reset_all(&mut sys, false, &mut |_| true, &mut out), EXIT_OK);
         assert!(sys.persisted.is_empty());
+    }
+
+    #[test]
+    fn reset_all_does_nothing_without_a_yes() {
+        let mut sys = MockSystem::demo();
+        route(&mut sys, "vlc.exe", "hs80", &mut VecSink::default());
+        let mut out = VecSink::default();
+        assert_eq!(
+            reset_all(&mut sys, false, &mut |_| false, &mut out),
+            EXIT_OK
+        );
+        assert!(sys.persisted.contains_key(&200));
+        assert!(!sys.log.iter().any(|l| l == "clear_all_app_devices"));
+        assert!(text(&out).contains("not cleared"), "{}", text(&out));
+    }
+
+    #[test]
+    fn reset_all_with_yes_does_not_ask() {
+        let mut sys = MockSystem::demo();
+        let mut asked = false;
+        let mut confirm = |_: &str| {
+            asked = true;
+            false
+        };
+        let code = reset_all(&mut sys, true, &mut confirm, &mut VecSink::default());
+        assert_eq!(code, EXIT_OK);
+        assert!(!asked);
+        assert!(sys.log.iter().any(|l| l == "clear_all_app_devices"));
     }
 
     #[test]
@@ -995,7 +1033,7 @@ mod tests {
 
         route(&mut sys, "vlc.exe", "hs80", &mut VecSink::default());
         let mut out = VecSink::default();
-        assert_eq!(reset_all(&mut sys, &mut out), EXIT_OK);
+        assert_eq!(reset_all(&mut sys, true, &mut |_| false, &mut out), EXIT_OK);
         let t = text(&out);
         let warn = t.find("WARNING").expect("warning");
         let before = t.find("Routes before:").expect("before");
