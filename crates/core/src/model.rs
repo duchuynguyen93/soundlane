@@ -99,6 +99,9 @@ pub struct Config {
     pub rules: Vec<Rule>,
     pub scenes: Vec<Scene>,
     pub active_scene: Option<String>,
+    /// The system default device from before a scene changed it: given back when no scene with a
+    /// `system_default` is active any more. On disk, so a restart does not lose it.
+    pub default_before_scene: Option<DeviceRef>,
     pub volumes: BTreeMap<AppKey, f32>,
     pub remember_volume: bool,
     /// Apps Soundlane has set a route for: it is responsible for undoing them.
@@ -114,6 +117,7 @@ impl Default for Config {
             rules: Vec::new(),
             scenes: Vec::new(),
             active_scene: None,
+            default_before_scene: None,
             volumes: BTreeMap::new(),
             remember_volume: true,
             owned: BTreeSet::new(),

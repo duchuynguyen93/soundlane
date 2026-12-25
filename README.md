@@ -23,7 +23,7 @@ Windows "Volume mixer" and EarTrumpet). No DLL injection, no process memory acce
 soundlane-probe list
 soundlane-probe route <exe> <device-name-substring-or-exact-id>
 soundlane-probe reset <exe>
-soundlane-probe reset-all
+soundlane-probe reset-all [--yes]   # asks y/N first
 soundlane-probe selfcheck
 soundlane-probe watch
 ```
